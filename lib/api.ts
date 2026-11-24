@@ -175,9 +175,13 @@ export function expressStart(gameId: string, playerId: string): Promise<void> {
 // ─── Admin ────────────────────────────────────────────────────────────────────
 
 /** Check a candidate password against the server without storing it. */
-export async function verifyAdminPassword(password: string): Promise<boolean> {
-  try { await rpc('verifyAdmin', {}, password.trim()); return true; } catch { return false; }
+export async function loginAdmin(password: string): Promise<{ ok: true } | { ok: false; error: string }> {
+  try { await rpc('verifyAdmin', {}, password.trim()); return { ok: true }; }
+  catch (e) { return { ok: false, error: e instanceof Error ? e.message : 'Could not check the password.' }; }
 }
+
+export const getAdminStatus = () => rpc<{ usingDefaultPassword: boolean }>('adminStatus');
+export const removePlayer   = (gameId: string, playerId: string) => rpc('removePlayer', { gameId, playerId });
 
 export function updateSessionSettings(s: Partial<SessionSettings>): Promise<void> {
   return rpc('updateSessionSettings', s as Record<string, unknown>);

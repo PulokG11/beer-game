@@ -12,7 +12,7 @@ import { getTotalTeamCost } from '../../../lib/gameLogic';
 import { Button, Card, Badge, Spinner } from '../../../components/ui';
 import Analytics from '../../../components/Analytics';
 import GameResults from '../../../components/GameResults';
-import { RoleIcon, CapEmblem } from '../../../components/Brand';
+import { RoleIcon } from '../../../components/Brand';
 
 function AdminGamePageInner() {
   const gameId = useGameId();
@@ -36,12 +36,12 @@ function AdminGamePageInner() {
   }
 
   if (loading) {
-    return <div className="min-h-screen flex items-center justify-center"><Spinner className="w-8 h-8 text-amber-400" /></div>;
+    return <div className="min-h-[50vh] flex items-center justify-center"><Spinner className="w-8 h-8 text-amber-400" /></div>;
   }
   if (!game) {
     return (
-      <div className="min-h-screen flex items-center justify-center text-gray-500">
-        Game not found. <button onClick={() => router.push('/admin')} className="ml-2 underline text-blue-500">Back</button>
+      <div className="min-h-[50vh] flex items-center justify-center text-gray-500">
+        Game not found. <button onClick={() => router.push('/admin/')} className="ml-2 underline text-blue-500">Back</button>
       </div>
     );
   }
@@ -50,13 +50,12 @@ function AdminGamePageInner() {
   const teamName = Object.values(players ?? {}).find(p => !p.isBot)?.teamName ?? game.code;
 
   return (
-    <main className="min-h-screen pb-12">
-      <header className="bg-foam/95 border-b-4 border-gold-300 backdrop-blur px-4 py-3 flex items-center gap-3">
-        <button onClick={() => router.push('/admin')} className="text-gray-400 hover:text-gray-700">←</button>
-        <CapEmblem size={30} />
+    <main className="pb-12">
+      <div className="max-w-3xl mx-auto px-4 pt-6 flex flex-wrap items-center gap-3">
+        <button onClick={() => router.push('/admin/')} className="rounded-lg px-2 py-1 text-sm font-semibold text-lager-700 hover:bg-gold-100">← Dashboard</button>
         <div>
-          <h1 className="text-base font-bold text-gray-900">{teamName}</h1>
-          <p className="text-xs text-gray-400 font-mono">{game.code}</p>
+          <h1 className="text-4xl leading-none text-lager-900">{teamName}</h1>
+          <p className="text-xs text-ink-500 font-mono">{game.code} · {config.mode === 'express' ? 'Express' : 'Champions'}</p>
         </div>
         <div className="ml-auto flex items-center gap-2">
           <Badge color={
@@ -67,9 +66,9 @@ function AdminGamePageInner() {
             {state.phase.toUpperCase()}
           </Badge>
           <Badge color="gray">Round {state.currentRound}/{config.totalRounds}</Badge>
-          {state.paused && <Badge color="yellow">⏸ PAUSED</Badge>}
+          {state.paused && <Badge color="yellow">PAUSED</Badge>}
         </div>
-      </header>
+      </div>
 
       <div className="max-w-3xl mx-auto px-4 py-5 flex flex-col gap-5">
 

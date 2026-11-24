@@ -30,6 +30,10 @@ CREATE TABLE IF NOT EXISTS session_settings (
   CONSTRAINT single_row CHECK (id = 1)
 );
 
+-- Salted scrypt hash of the facilitator password. While NULL, the legacy plaintext column is
+-- accepted once and then replaced by a hash (admin_password becomes '!hashed').
+ALTER TABLE session_settings ADD COLUMN IF NOT EXISTS admin_password_hash TEXT;
+
 INSERT INTO session_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING;
 
 -- ── Team numbering (F-05) ────────────────────────────────────────────────────

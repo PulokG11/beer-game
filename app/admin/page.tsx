@@ -1,484 +1,116 @@
 'use client';
-import { withBase } from '../../lib/config';
-import { useState, useEffect } from 'react';
-import { useRouter } from 'next/navigation';
+import { useEffect, useState } from 'react';
 import {
-  getAllGames, getSessionSettings, updateSessionSettings,
-  startAllGames, startSingleGame, deleteAllGames, deleteGame, subscribeToAllGames,
-  submitBotOrdersAndProcess, advanceToNextRound, recoverStuckGame,
-  verifyAdminPassword, updateAdminPassword, setAdminSession, clearAdminSession, hasAdminSession,
+  deleteAllGames, getAllGames, getSessionSettings, startAllGames, subscribeToAllGames, subscribeToSessionSettings,
+  updateSessionSettings,
 } from '../../lib/api';
-import { Game, SessionSettings, GameConfig, DEFAULT_CONFIG } from '../../lib/types';
-import { Button, Card, Badge, Input, Spinner } from '../../components/ui';
-import ObserverDashboard from '../../components/ObserverDashboard';
-import { CapEmblem } from '../../components/Brand';
+import type { Game, SessionSettings } from '../../lib/types';
+import { Button, Spinner } from '../../components/ui';
+import StatCards from '../../components/portal/StatCards';
+import PortalLeaderboard from '../../components/portal/PortalLeaderboard';
+import TeamsTable from '../../components/portal/TeamsTable';
+import ConfigEditor from '../../components/portal/ConfigEditor';
+import SecurityCard from '../../components/portal/SecurityCard';
+import { downloadCsv, humansOf, inLobby, isExpress, isLive, resultsCsv, roundsCsv } from '../../components/portal/helpers';
 
-export default function AdminPage() {
-  const router = useRouter();
-
-  // ── Auth gate ──────────────────────────────────────────────────────────────
-  const [authed,  setAuthed]  = useState(false);
-  const [pwInput, setPwInput] = useState('');
-  const [pwError, setPwError] = useState('');
-
-  // ── Data ───────────────────────────────────────────────────────────────────
-  const [games,    setGames]    = useState<Game[]>([]);
+export default function FacilitatorPortal() {
+  const [games, setGames]       = useState<Game[] | null>(null);
   const [settings, setSettings] = useState<SessionSettings | null>(null);
-  const [loading,  setLoading]  = useState(true);
-  const [saving,   setSaving]   = useState(false);
-  const [msg,      setMsg]      = useState('');
-
-  // Config form state
-  const [cfg,         setCfg]         = useState<GameConfig>(DEFAULT_CONFIG);
-  const [demandInput, setDemandInput] = useState(DEFAULT_CONFIG.demandSchedule.join(', '));
+  const [busy, setBusy]         = useState(false);
+  const [msg, setMsg]           = useState('');
 
   useEffect(() => {
-    // Check cached auth immediately (same browser session)
-    if (hasAdminSession()) setAuthed(true);
-
-    Promise.all([getAllGames(), getSessionSettings()]).then(([gs, s]) => {
-      setGames(gs);
-      setSettings(s);
-      const c = s.gameConfig ?? DEFAULT_CONFIG;
-      setCfg(c);
-      setDemandInput(c.demandSchedule.join(', '));
-      setLoading(false);
-    });
-    const unsub = subscribeToAllGames(setGames);
-    return unsub;
+    getAllGames().then(setGames);
+    getSessionSettings().then(setSettings);
+    const a = subscribeToAllGames(setGames);
+    const b = subscribeToSessionSettings(setSettings);
+    return () => { a(); b(); };
   }, []);
 
-  async function handlePasswordSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    if (await verifyAdminPassword(pwInput)) {
-      setAdminSession(pwInput.trim());
-      setAuthed(true);
-      setPwError('');
-      setPwInput('');
-    } else {
-      setPwError('Incorrect password. Please try again.');
-    }
+  if (!games || !settings) {
+    return <div className="flex min-h-[50vh] items-center justify-center"><Spinner className="h-8 w-8 text-gold-500" /></div>;
   }
 
-  // ── Watchdog: advance any overdue game even if no player tab is open ──────
-  useEffect(() => {
-    if (!authed) return;
-    const interval = setInterval(async () => {
-      const gs  = await getAllGames();
-      const now = Date.now();
-      for (const g of gs) {
-        const { state, config } = g;
-        if (state.paused || state.phase === 'ended' ||
-            state.phase === 'lobby' || state.phase === 'onboarding') continue;
+  const champions   = games.filter(g => !isExpress(g));
+  const readyToStart = champions.filter(g => inLobby(g) && humansOf(g).length >= 4).length;
+  const incomplete   = champions.filter(g => inLobby(g) && humansOf(g).length < 4).length;
+  const live         = games.filter(isLive).length;
 
-        const frozenMs = (state.totalPausedMs || 0);
-
-        // Ordering phase overdue → fill bots and process
-        if (state.phase === 'ordering' && state.roundStartedAt) {
-          const elapsed = (now - state.roundStartedAt - frozenMs) / 1000;
-          if (elapsed >= config.orderTimerSeconds + 5) {
-            submitBotOrdersAndProcess(g.id).catch(console.error);
-          }
-        }
-
-        // Summary phase overdue → advance to next round
-        if (state.phase === 'summary' && state.summaryStartedAt && config.autoAdvanceSummary) {
-          const elapsed = (now - state.summaryStartedAt - frozenMs) / 1000;
-          if (elapsed >= config.summaryTimerSeconds + 5) {
-            advanceToNextRound(g.id).catch(console.error);
-          }
-        }
-
-        // Stuck in processing (crashed mid-write) → recover
-        if (state.phase === 'processing' && state.roundStartedAt) {
-          const elapsed = (now - state.roundStartedAt - frozenMs) / 1000;
-          if (elapsed >= config.orderTimerSeconds + 20) {
-            recoverStuckGame(g.id).catch(console.error);
-          }
-        }
-      }
-    }, 5000);
-    return () => clearInterval(interval);
-  }, [authed]);
-
-  // ── Config helpers ─────────────────────────────────────────────────────────
-  function parsedDemand(): number[] | null {
-    const vals = demandInput.split(',').map(s => parseInt(s.trim(), 10));
-    if (vals.some(isNaN)) return null;
-    return vals;
+  async function action(fn: () => Promise<unknown>, ok: string) {
+    setBusy(true);
+    try { await fn(); setMsg(ok); } catch (e) { setMsg(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); }
   }
 
-  const demand      = parsedDemand();
-  const demandOk    = demand !== null && demand.length === cfg.totalRounds;
-  const startingInv = demand ? 3 * demand[0] : '—';
-
-  // ── Actions ────────────────────────────────────────────────────────────────
   async function handleStartAll() {
-    setSaving(true);
+    setBusy(true);
     try {
-      const { started, incomplete } = await startAllGames();
-      setMsg(`${started} Champions ${started === 1 ? 'team' : 'teams'} started.` +
-        (incomplete ? ` ${incomplete} not started: they need 4 players.` : ''));
-    }
-    catch (e) { setMsg(String(e)); }
-    finally { setSaving(false); }
+      const { started, incomplete: skipped } = await startAllGames();
+      setMsg(`${started} Champions ${started === 1 ? 'team' : 'teams'} started.` + (skipped ? ` ${skipped} not started: they need 4 players.` : ''));
+    } catch (e) { setMsg(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); }
   }
 
-  async function handleStartOne(gameId: string, teamName: string) {
-    setSaving(true);
-    try { await startSingleGame(gameId); setMsg(`${teamName} started!`); }
-    catch (e) { setMsg(String(e)); }
-    finally { setSaving(false); }
-  }
-
-  async function handleDeleteOne(gameId: string, teamName: string) {
-    if (!confirm(`Delete ${teamName}? This cannot be undone.`)) return;
-    setSaving(true);
-    try { await deleteGame(gameId); setMsg(`${teamName} deleted.`); }
-    catch (e) { setMsg(String(e)); }
-    finally { setSaving(false); }
-  }
-
-  async function handleDeleteAll() {
-    if (!confirm('Delete ALL games? This cannot be undone.')) return;
-    setSaving(true);
-    try { await deleteAllGames(); setMsg('All games deleted.'); }
-    catch (e) { setMsg(String(e)); }
-    finally { setSaving(false); }
-  }
-
-  async function handleSaveSettings() {
-    if (!demandOk) {
-      setMsg(`Demand schedule must have exactly ${cfg.totalRounds} values (one per round).`);
-      return;
-    }
-    setSaving(true);
-    try {
-      const newCfg: GameConfig = { ...cfg, demandSchedule: demand! };
-      await updateSessionSettings({
-        registrationOpen: settings?.registrationOpen ?? true,
-        eventName:        settings?.eventName        ?? 'Beer Game',
-        gameConfig:       newCfg,
-      });
-      setCfg(newCfg);
-      setMsg('Settings saved.');
-    } catch (e) { setMsg(String(e)); }
-    finally { setSaving(false); }
-  }
-
-  async function handleToggleReg() {
-    if (!settings) return;
-    const next = !settings.registrationOpen;
-    setSettings(s => s ? { ...s, registrationOpen: next } : s);
-    await updateSessionSettings({ registrationOpen: next });
-  }
-
-  async function handleSavePassword() {
-    const trimmed = pwInput.trim();
-    if (!trimmed) { setMsg('Password cannot be empty.'); return; }
-    setSaving(true);
-    try {
-      await updateAdminPassword(trimmed);
-      setMsg('Admin password updated.');
-      setPwInput('');
-    } catch (e) { setMsg(String(e)); }
-    finally { setSaving(false); }
-  }
-
-  function numField(key: keyof GameConfig, label: string, step = 1, min = 0) {
-    return (
-      <div>
-        <label className="block text-xs font-semibold text-gray-600 mb-1">{label}</label>
-        <input
-          type="number" min={min} step={step}
-          value={(cfg as unknown as Record<string, unknown>)[key] as number}
-          onChange={e => setCfg(c => ({ ...c, [key]: parseFloat(e.target.value) || 0 }))}
-          className="w-full h-10 px-3 rounded-lg border border-gray-300 text-sm focus:outline-none focus:ring-2 focus:ring-gray-400"
-        />
-      </div>
-    );
-  }
-
-  // ── Loading spinner ────────────────────────────────────────────────────────
-  if (loading) {
-    return (
-      <div className="min-h-screen flex items-center justify-center">
-        <Spinner className="w-8 h-8 text-amber-400" />
-      </div>
-    );
-  }
-
-  // ── Password gate ──────────────────────────────────────────────────────────
-  if (!authed) {
-    return (
-      <main className="min-h-screen bg-gradient-to-br from-amber-50 via-yellow-50 to-orange-50 flex flex-col items-center justify-center p-4">
-        <div className="w-full max-w-sm">
-          <div className="text-center mb-8">
-            <div className="mb-3 flex justify-center"><CapEmblem size={64} /></div>
-            <h1 className="text-2xl font-extrabold text-gray-900">Admin Panel</h1>
-            <p className="text-sm text-gray-500 mt-1">Enter the admin password to continue.</p>
-          </div>
-          <div className="bg-white rounded-2xl shadow-lg border border-gray-100 p-6">
-            <form onSubmit={handlePasswordSubmit} className="flex flex-col gap-4">
-              <Input
-                label="Password"
-                type="password"
-                placeholder="••••••••••••"
-                value={pwInput}
-                onChange={e => setPwInput(e.target.value)}
-                autoFocus
-              />
-              {pwError && <p className="text-sm text-red-600 -mt-2">{pwError}</p>}
-              <Button type="submit" size="lg" className="w-full">
-                Unlock →
-              </Button>
-            </form>
-          </div>
-          <p className="text-center mt-4 text-xs text-gray-400">
-            <a href={withBase('/')} className="underline hover:text-gray-600">← Back to player view</a>
-          </p>
-        </div>
-      </main>
-    );
-  }
-
-  // ── Full admin ─────────────────────────────────────────────────────────────
-  const champions = games.filter(g => g.config?.mode !== 'express');
-  const inLobby = champions.filter(g => ['lobby', 'onboarding'].includes(g.state?.phase));
-  const active  = games.filter(g => !['ended'].includes(g.state?.phase));
-  const ended   = games.filter(g => g.state?.phase === 'ended');
+  const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
 
   return (
-    <main className="min-h-screen pb-12">
-      <header className="bg-foam/95 border-b-4 border-gold-300 backdrop-blur px-4 py-4 flex items-center justify-between">
-        <div className="flex items-center gap-3">
-          <CapEmblem size={34} />
-          <h1 className="text-lg font-bold text-gray-900">Admin Panel</h1>
-        </div>
-        <div className="flex items-center gap-2 flex-wrap">
-          <Badge color={settings?.registrationOpen ? 'green' : 'red'}>
-            {settings?.registrationOpen ? 'Registration open' : 'Registration closed'}
-          </Badge>
-          <span className="flex items-center gap-1 text-xs text-green-600 font-medium" title="Admin watchdog is active — games advance automatically while this page is open">
-            <span className="w-2 h-2 rounded-full bg-green-400 animate-pulse inline-block" />
-            Watchdog active
-          </span>
-          <button
-            onClick={() => { clearAdminSession(); setAuthed(false); }}
-            className="text-xs text-gray-400 hover:text-gray-600 underline ml-1"
-          >
-            Lock
-          </button>
-          <a href={withBase('/')} className="text-sm text-gray-500 hover:text-gray-700 underline">Player view</a>
-        </div>
-      </header>
-
-      <div className="max-w-4xl mx-auto px-4 py-5 flex flex-col gap-6">
-
-        {/* Toast */}
-        {msg && (
-          <div className="rounded-lg bg-blue-50 border border-blue-200 px-4 py-3 text-sm text-blue-700 flex items-center justify-between">
-            {msg}
-            <button onClick={() => setMsg('')} className="text-blue-400 hover:text-blue-600 ml-4">✕</button>
-          </div>
-        )}
-
-        {/* Session control */}
-        <Card className="p-5">
-          <h2 className="font-semibold text-gray-800 mb-4">Session control</h2>
-          <div className="flex flex-wrap gap-3">
-            <Button onClick={handleStartAll} disabled={saving || !inLobby.length}>
-              {saving ? <Spinner className="w-4 h-4" /> : '▶'} Start all games
-            </Button>
-            <Button
-              variant={settings?.registrationOpen ? 'secondary' : 'primary'}
-              onClick={handleToggleReg}
-            >
-              {settings?.registrationOpen ? '🔒 Close registration' : '🔓 Open registration'}
-            </Button>
-            <Button variant="danger" onClick={handleDeleteAll} disabled={saving}>
-              🗑 Delete all games
-            </Button>
-            <Button variant="ghost" onClick={() => router.push('/observer')}>
-              👁 Observer view
-            </Button>
-          </div>
-          <div className="mt-4 flex gap-4 text-sm text-gray-600">
-            <span><span className="font-semibold">{games.length}</span> total games</span>
-            <span><span className="font-semibold">{active.length}</span> active</span>
-            <span><span className="font-semibold">{ended.length}</span> ended</span>
-          </div>
-        </Card>
-
-        {/* Event settings */}
-        <Card className="p-5">
-          <h2 className="font-semibold text-gray-800 mb-4">Event settings</h2>
-          <div className="flex flex-col gap-4 max-w-sm">
-            <Input
-              label="Event name"
-              value={settings?.eventName ?? ''}
-              onChange={e => setSettings(s => s ? { ...s, eventName: e.target.value } : s)}
-            />
-
-            <div className="rounded-xl border border-gold-200 bg-gold-50 p-3 text-xs text-ink-700">
-              <p className="font-bold text-lager-900 mb-1">Two game modes</p>
-              <p><strong>Champions</strong> (email sign-in): you start each team once it has 4 players.</p>
-              <p className="mt-1"><strong>Express</strong> (anonymous): teams form and start automatically; AI bots fill empty roles. No action needed from you.</p>
-            </div>
-
-            {/* Admin password change */}
-            <div>
-              <label className="block text-xs font-semibold text-gray-600 mb-1">
-                Change admin password
-              </label>
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  placeholder="New password"
-                  value={pwInput}
-                  onChange={e => setPwInput(e.target.value)}
-                  className="flex-1 h-10 px-3 rounded-lg border border-gray-300 text-sm focus:outline-none focus:ring-2 focus:ring-gray-400"
-                />
-                <Button size="sm" onClick={handleSavePassword} disabled={saving || !pwInput.trim()}>
-                  Save
-                </Button>
-              </div>
-              <p className="text-xs text-gray-400 mt-1">
-                Stored server-side in the database and never sent to players. Default: beergame2026.
-              </p>
-            </div>
-          </div>
-        </Card>
-
-        {/* Game config */}
-        <Card className="p-5">
-          <h2 className="font-semibold text-gray-800 mb-1">Default game config</h2>
-          <p className="text-xs text-gray-500 mb-4">Applied to new teams created after saving.</p>
-
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 mb-4">
-            {numField('totalRounds',         'Total rounds',      1, 1)}
-            {numField('orderTimerSeconds',   'Order timer (s)',   1, 5)}
-            {numField('summaryTimerSeconds', 'Summary timer (s)', 1, 5)}
-            {numField('holdingCostPerUnit',  'Holding cost/unit', 0.1, 0)}
-            {numField('backlogCostPerUnit',  'Backlog cost/unit', 0.1, 0)}
-          </div>
-
-          {/* Demand schedule */}
-          <div className="mb-4">
-            <label className="block text-xs font-semibold text-gray-600 mb-1">
-              Customer demand schedule — comma-separated, one value per round
-            </label>
-            <textarea
-              rows={2}
-              value={demandInput}
-              onChange={e => setDemandInput(e.target.value)}
-              placeholder="4, 4, 4, 4, 8, 8, 8, 8, 8, 8, 8, 8, 8"
-              className={`w-full px-3 py-2 rounded-lg border text-sm font-mono focus:outline-none focus:ring-2 focus:ring-gray-400 resize-none ${
-                demand === null ? 'border-red-300' :
-                !demandOk       ? 'border-yellow-300' : 'border-gray-300'
-              }`}
-            />
-            <p className={`text-xs mt-1 ${
-              demand === null ? 'text-red-500' :
-              !demandOk       ? 'text-yellow-600' : 'text-gray-400'
-            }`}>
-              {demand === null
-                ? 'Invalid — use numbers separated by commas.'
-                : !demandOk
-                  ? `${demand.length} values entered, need ${cfg.totalRounds} (one per round).`
-                  : `✓ ${demand.length} rounds · Starting inventory auto-set to ${startingInv} (3 × first demand)`}
-            </p>
-          </div>
-
-          <div className="flex items-center gap-3 mb-4">
-            <input
-              type="checkbox"
-              id="autoAdv"
-              checked={cfg.autoAdvanceSummary}
-              onChange={e => setCfg(c => ({ ...c, autoAdvanceSummary: e.target.checked }))}
-              className="w-4 h-4 rounded"
-            />
-            <label htmlFor="autoAdv" className="text-sm text-gray-700">
-              Auto-advance summary (if unchecked, game can halt — not recommended)
-            </label>
-          </div>
-
-          <Button onClick={handleSaveSettings} disabled={saving || !demandOk}>
-            {saving ? 'Saving…' : 'Save settings'}
-          </Button>
-        </Card>
-
-        {/* Games list — with per-game Start button */}
-        <Card className="p-5">
-          <h2 className="font-semibold text-gray-800 mb-4">Games</h2>
-          {!games.length ? (
-            <p className="text-sm text-gray-400">No games yet. Players join via the login page.</p>
-          ) : (
-            <div className="flex flex-col gap-2">
-              {games.map(g => {
-                const teamName  = Object.values(g.players ?? {}).find(p => !p.isBot)?.teamName ?? g.code;
-                const phase     = g.state?.phase ?? 'lobby';
-                const isExpress = g.config?.mode === 'express';
-                const humans    = Object.values(g.players ?? {}).filter(p => !p.isBot).length;
-                const inLobby_g = ['lobby', 'onboarding'].includes(phase) && !isExpress;
-                return (
-                  <div
-                    key={g.id}
-                    className="flex items-center justify-between rounded-lg border border-gray-100 px-4 py-3 hover:bg-gray-50 flex-wrap gap-2"
-                  >
-                    <div>
-                      <span className="font-medium text-gray-800">{teamName}</span>
-                      <span className="ml-2 text-xs font-mono text-gray-400">{g.code}</span>
-                      <span className="ml-2"><Badge color={isExpress ? 'blue' : 'green'}>{isExpress ? 'Express' : 'Champions'}</Badge></span>
-                      <span className="ml-2 text-xs text-gray-500">{humans}/4 players</span>
-                    </div>
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <Badge color={
-                        phase === 'lobby'    ? 'gray'   :
-                        phase === 'ordering' ? 'blue'   :
-                        phase === 'summary'  ? 'yellow' :
-                        phase === 'ended'    ? 'green'  : 'indigo'
-                      }>
-                        {phase === 'lobby' || phase === 'onboarding'
-                          ? 'Lobby'
-                          : `Round ${g.state?.currentRound ?? 0}/${g.config?.totalRounds ?? '—'}`}
-                      </Badge>
-                      {inLobby_g && (
-                        <Button
-                          size="sm"
-                          onClick={() => handleStartOne(g.id, teamName)}
-                          disabled={saving || humans < 4}
-                          title={humans < 4 ? 'A team needs all 4 players before it can start' : undefined}
-                        >
-                          ▶ Start
-                        </Button>
-                      )}
-                      <Button size="sm" variant="secondary" onClick={() => router.push(`/admin/game?id=${g.id}`)}>
-                        Manage →
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="danger"
-                        onClick={() => handleDeleteOne(g.id, teamName)}
-                        disabled={saving}
-                        title="Delete this game"
-                      >
-                        🗑
-                      </Button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </Card>
-
-        {/* Live observer view */}
+    <main className="mx-auto flex max-w-6xl flex-col gap-5 px-4 py-6">
+      <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h2 className="font-semibold text-gray-800 mb-3">Live overview</h2>
-          <ObserverDashboard games={games} />
+          <h1 className="text-5xl text-lager-900">Facilitator Portal</h1>
+          <p className="mt-1 flex items-center gap-2 text-sm text-ink-600">
+            {settings.eventName}
+            <span className="inline-flex items-center gap-1 rounded-full border border-lager-200 bg-lager-50 px-2 py-0.5 text-xs font-semibold text-lager-700"
+              title="The server advances rounds on its own timers; you do not need to keep this page open.">
+              <span className={`h-1.5 w-1.5 rounded-full bg-lager-500 ${live ? 'animate-pulse' : ''}`} />
+              {live ? `Server clock running · ${live} live` : 'Server clock idle'}
+            </span>
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="gold" disabled={busy || readyToStart === 0} onClick={handleStartAll}
+            title="Starts every Champions team that has all 4 players">
+            ▶ Start ready teams{readyToStart ? ` (${readyToStart})` : ''}
+          </Button>
+          <Button variant="secondary" onClick={() => action(() => updateSessionSettings({ registrationOpen: !settings.registrationOpen }),
+            settings.registrationOpen ? 'Champions registration closed.' : 'Champions registration opened.')}>
+            {settings.registrationOpen ? 'Close registration' : 'Open registration'}
+          </Button>
+          <Button variant="danger" disabled={busy || !games.length}
+            onClick={() => { if (confirm(`Delete ALL ${games.length} games? Download the results first if you need them. This cannot be undone.`)) action(() => deleteAllGames(), 'All games deleted.'); }}>
+            Delete all
+          </Button>
         </div>
       </div>
+
+      {msg && (
+        <div role="status" className="flex items-center justify-between rounded-xl border border-coast-200 bg-coast-50 px-4 py-3 text-sm text-coast-800">
+          {msg}
+          <button onClick={() => setMsg('')} aria-label="Dismiss message" className="ml-4 text-coast-500 hover:text-coast-800">✕</button>
+        </div>
+      )}
+
+      <SecurityCard />
+      <StatCards games={games} />
+
+      <div className={`rounded-xl border px-4 py-2 text-sm font-medium ${settings.registrationOpen ? 'border-lager-200 bg-lager-50 text-lager-800' : 'border-label-200 bg-label-50 text-label-800'}`}>
+        Champions registration is <strong>{settings.registrationOpen ? 'OPEN' : 'CLOSED'}</strong>
+        {settings.registrationOpen ? '.' : ': new Champions players cannot join.'}{' '}
+        {incomplete > 0 && <span className="font-semibold">{incomplete} incomplete {incomplete === 1 ? 'team is' : 'teams are'} waiting for players.</span>}
+        <span className="text-ink-500"> Express Mode is always open and needs no facilitator.</span>
+      </div>
+
+      <div className="grid gap-5 lg:grid-cols-5">
+        <div className="lg:col-span-3"><PortalLeaderboard games={games} /></div>
+        <div className="flex flex-col gap-3 rounded-2xl border border-gold-200 bg-foam p-5 lg:col-span-2">
+          <h2 className="text-2xl text-lager-900">Debrief data</h2>
+          <p className="text-xs text-ink-500">Download results before deleting games or when a session ends (the server also keeps only the 25 newest finished games).</p>
+          <Button variant="secondary" disabled={!games.length} onClick={() => downloadCsv(`beer-game-results-${stamp}.csv`, resultsCsv(games))}>Download team results (CSV)</Button>
+          <Button variant="secondary" disabled={!games.some(g => (g.state?.currentRound ?? 0) > 0)} onClick={() => downloadCsv(`beer-game-rounds-${stamp}.csv`, roundsCsv(games))}>Download round-by-round data (CSV)</Button>
+          <p className="text-xs text-ink-500">Round data lists orders, shipments, stock and cost per role per round: ready for a bullwhip chart.</p>
+        </div>
+      </div>
+
+      <TeamsTable games={games} onMessage={setMsg} />
+      <ConfigEditor settings={settings} onMessage={setMsg} />
     </main>
   );
 }

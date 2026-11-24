@@ -2,6 +2,21 @@
 
 Each release is a git tag. Roll back a file with `git checkout <tag> -- <path>`; roll back everything with `git checkout <tag>`.
 
+## v0.5.0-portal — Facilitator Portal
+
+### Added
+- **Facilitator Portal** (`/admin/`, modelled on the Cake Game's facilitator panel): themed sign-in gate shared by every `/admin` page, header with live server-clock indicator, stat cards, live leaderboard (team cost and bullwhip ratio), team list with filters (All / Champions / Express / In lobby / Live / Finished) and per-team Start, Pause/Resume, Skip summary, Reset, Watch and Delete, an add/remove-player manager for incomplete Champions teams, CSV downloads (team results and round-by-round data) and a collapsible settings editor. Components live in `components/portal/`.
+- Commands `removePlayer` (lobby only) and `adminStatus`.
+- `npm run test:portal` (`scripts/e2e-portal.mjs`).
+
+### Changed
+- The facilitator password is stored as a salted scrypt hash (`session_settings.admin_password_hash`). The old plaintext value is accepted once and replaced by a hash on the first successful login. New passwords need 8+ characters and cannot be the default. The portal warns while the default is in use.
+- Failed facilitator logins are throttled (8 per minute per client, per server instance) and return HTTP 429.
+- The per-game page is now behind the same sign-in gate. The browser-side "watchdog" was removed because the server ticker already advances rounds.
+
+### Rollback
+`git checkout v0.4.1-deploy-verify` restores the previous admin page. The `admin_password_hash` column is additive and can stay.
+
 ## v0.4.1-deploy-verify
 
 ### Fixed

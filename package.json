@@ -9,7 +9,8 @@
     "lint": "next lint",
     "db:setup": "node --env-file=.env.local scripts/db-setup.mjs",
     "test:reliability": "node scripts/e2e-reliability.mjs",
-    "test:modes": "node scripts/e2e-modes.mjs"
+    "test:modes": "node scripts/e2e-modes.mjs",
+    "test:portal": "node scripts/e2e-portal.mjs"
   },
   "dependencies": {
     "@neon/functions": "^0.11.0",

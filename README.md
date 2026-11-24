@@ -24,6 +24,24 @@ Pick a mode on the first screen.
 
 In Express Mode the bots use a damped base-stock policy, and they order the moment every human on the team has ordered, so a solo game does not wait for the timer.
 
+## Facilitator Portal
+
+**https://pulokg11.github.io/beer-game/admin/** (sign in with the facilitator password)
+
+The portal is for **Champions Mode** workshops; Express games need no facilitator but appear on the dashboard so you can watch them.
+
+| Area | What it does |
+|---|---|
+| Header | Server-clock indicator (rounds advance on server timers, so you do not need to keep the page open), *Start ready teams*, open/close Champions registration, delete all games |
+| Stats | Teams (Champions / Express), human players, live games, finished games |
+| Leaderboard | Live ranking by team cost with each team's bullwhip ratio |
+| Debrief data | Download **team results** and **round-by-round** CSVs (orders, shipments, stock, backlog and cost per role per round) |
+| Teams | Filter by mode or status; start a team once it has 4 players; pause / resume; skip a summary; reset; delete; **Watch** a team's live charts; **Manage players** to add a player by email and role or remove one before a team starts |
+| Settings | Event name and the default game configuration (rounds, costs, timers, demand schedule); applies to new teams |
+| Password | The facilitator password is checked on the server and stored only as a salted scrypt hash. A banner warns while the published default (`beergame2026`) is in use; logins are throttled (8 failures per minute per client) |
+
+**Running a Champions session:** change the password, review the settings, share the player link, and watch teams fill. *Start ready teams* starts every complete team at once (incomplete teams are skipped and reported). Download the CSVs before you delete anything.
+
 ## Architecture
 
 ```
@@ -57,10 +75,10 @@ npm run dev                        # http://localhost:3000 (allowed by the funct
 ```
 
 - Players: `/` (choose Champions or Express)
-- Facilitator (Champions only): `/admin/` (default password `beergame2026`; change it after first login)
+- Facilitator Portal (Champions): `/admin/` (default password `beergame2026`; the portal prompts you to change it)
 - Projector view: `/observer/`
 - Database changes: edit `db/schema.sql` (idempotent) and run `DATABASE_URL=… npm run db:setup`, or merge to `main` and let the workflow apply it.
-- Tests: `npm run test:reliability` and `npm run test:modes` run against a function URL (`BASE=… ADMIN_PASSWORD=…`). They delete all games on the target, so use a scratch database.
+- Tests: `npm run test:reliability`, `npm run test:modes` and `npm run test:portal` run against a function URL (`BASE=… ADMIN_PASSWORD=…`). They delete all games on the target, so use a scratch database (a Neon branch such as `dev`; `test:portal` also changes the facilitator password).
 
 ## Look and feel
 
@@ -81,4 +99,4 @@ A "lager label" theme: golden lager, bottle green, label red and coastal blue, w
 
 ## Versions
 
-Releases are git tags: `v0.1.0-supabase-baseline` (original), `v0.2.0-neon`, `v0.3.0-pages`, `v0.3.1-reliability`, `v0.4.0-modes` (modes + theme) and `v0.4.1-deploy-verify`. Roll back with `git checkout <tag>`.
+Releases are git tags: `v0.1.0-supabase-baseline` (original), `v0.2.0-neon`, `v0.3.0-pages`, `v0.3.1-reliability`, `v0.4.0-modes` (modes + theme), `v0.4.1-deploy-verify` and `v0.5.0-portal`. Roll back with `git checkout <tag>`.

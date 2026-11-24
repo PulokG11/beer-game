@@ -343,3 +343,15 @@ Replaced Supabase with Neon because the free Supabase plan allows only 2 project
 | 6 | Fix: settings read on the transaction connection (pool starvation under concurrent joins) | `lib/server/commands.ts`, `lib/server/db.ts` |
 
 Tests: `npm run test:reliability` (F-03/F-05) and `npm run test:modes` (both modes, concurrency, validation, lobby auto-start).
+
+---
+
+## Day Log — 24 November 2026 (Facilitator Portal)
+
+| # | Change | Files |
+|---|---|---|
+| 1 | Facilitator Portal: gate layout, stats, leaderboard, team table with controls, player manager, CSV export, settings editor | `app/admin/*`, `components/portal/*` |
+| 2 | Hashed facilitator password, default-password warning, login throttle, `removePlayer`, `adminStatus` | `lib/server/commands.ts`, `db/schema.sql`, `functions/api/index.ts` |
+| 3 | Neon `dev` branch (`br-spring-snow-a1yh7wdi`) for destructive tests; its URL is in git-ignored `.env.dev.local` | Neon |
+
+Gotcha: Neon Realtime is bound to the production branch, so a local site pointed at the `dev` branch shows production games unless `NEON_REALTIME_URL` is blank (the polling fallback then shows dev data).

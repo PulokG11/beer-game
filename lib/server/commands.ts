@@ -1,4 +1,4 @@
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import type { PoolClient } from '@neondatabase/serverless';
 import { query, tx } from './db';
 import { rowToGame, settingsFromRow, type GameRow, type SettingsRow } from '../rows';
@@ -55,14 +55,55 @@ async function getSettings(c?: PoolClient): Promise<SessionSettings> {
 
 const digest = (s: string) => createHash('sha256').update(s).digest();
 
+// ─── Facilitator password: salted scrypt hash, throttled ──────────────────────
+
+const DEFAULT_ADMIN_PASSWORD = 'beergame2026';
+const HASHED_MARKER = '!hashed';
+
+function hashPassword(pw: string): string {
+  const salt = randomBytes(16);
+  return `scrypt$${salt.toString('base64')}$${scryptSync(pw, salt, 32).toString('base64')}`;
+}
+
+function verifyHash(pw: string, stored: string): boolean {
+  const [scheme, saltB64, keyB64] = stored.split('$');
+  if (scheme !== 'scrypt' || !saltB64 || !keyB64) return false;
+  const key = Buffer.from(keyB64, 'base64');
+  return timingSafeEqual(scryptSync(pw, Buffer.from(saltB64, 'base64'), key.length), key);
+}
+
 export async function isAdminPassword(pw: string | null): Promise<boolean> {
   if (!pw) return false;
-  const rows = await query<{ admin_password: string }>(
-    'SELECT admin_password FROM session_settings WHERE id = 1',
+  const candidate = pw.trim();
+  const rows = await query<{ admin_password: string; admin_password_hash: string | null }>(
+    'SELECT admin_password, admin_password_hash FROM session_settings WHERE id = 1',
   );
-  const correct = rows[0]?.admin_password ?? 'beergame2026';
-  return timingSafeEqual(digest(pw.trim()), digest(correct));
+  const row = rows[0];
+  if (row?.admin_password_hash) return verifyHash(candidate, row.admin_password_hash);
+
+  // Legacy plaintext row: accept it once, then store only a hash.
+  const ok = timingSafeEqual(digest(candidate), digest(row?.admin_password ?? DEFAULT_ADMIN_PASSWORD));
+  if (ok && row) {
+    await query(
+      'UPDATE session_settings SET admin_password_hash = $1, admin_password = $2 WHERE id = 1 AND admin_password_hash IS NULL',
+      [hashPassword(candidate), HASHED_MARKER],
+    );
+  }
+  return ok;
 }
+
+/** Failed-login throttle: 8 failures per minute per client, per server instance. */
+const failures = new Map<string, number[]>();
+const MAX_FAILURES = 8;
+const WINDOW_MS = 60_000;
+
+function throttled(key: string): boolean {
+  const now = Date.now();
+  const recent = (failures.get(key) ?? []).filter(t => now - t < WINDOW_MS);
+  failures.set(key, recent);
+  return recent.length >= MAX_FAILURES;
+}
+const recordFailure = (key: string) => failures.set(key, [...(failures.get(key) ?? []), Date.now()]);
 
 function validateConfig(c: unknown): GameConfig {
   const bad = (m: string): never => { throw new ApiError(400, `Invalid game config: ${m}`); };
@@ -581,8 +622,39 @@ async function updateSessionSettings(a: Args): Promise<void> {
 
 async function updateAdminPassword(a: Args): Promise<void> {
   const pw = str(a, 'password', 200).trim();
-  if (!pw) throw new ApiError(400, 'Password cannot be empty');
-  await query('UPDATE session_settings SET admin_password = $1 WHERE id = 1', [pw]);
+  if (pw.length < 8) throw new ApiError(400, 'Use at least 8 characters');
+  if (pw === DEFAULT_ADMIN_PASSWORD) throw new ApiError(400, 'Choose a password different from the default');
+  await query(
+    'UPDATE session_settings SET admin_password_hash = $1, admin_password = $2 WHERE id = 1',
+    [hashPassword(pw), HASHED_MARKER],
+  );
+}
+
+/** Portal banner: true while the facilitator password is still the published default. */
+async function adminStatus(): Promise<{ usingDefaultPassword: boolean }> {
+  const rows = await query<{ admin_password: string; admin_password_hash: string | null }>(
+    'SELECT admin_password, admin_password_hash FROM session_settings WHERE id = 1',
+  );
+  const row = rows[0];
+  const usingDefaultPassword = row?.admin_password_hash
+    ? verifyHash(DEFAULT_ADMIN_PASSWORD, row.admin_password_hash)
+    : (row?.admin_password ?? DEFAULT_ADMIN_PASSWORD) === DEFAULT_ADMIN_PASSWORD;
+  return { usingDefaultPassword };
+}
+
+/** Facilitator removes a player from a Champions team that has not started yet. */
+async function removePlayer(a: Args): Promise<void> {
+  const gameId   = str(a, 'gameId');
+  const playerId = str(a, 'playerId');
+  await tx(async c => {
+    const game = await lockGame(c, gameId);
+    if (!game) throw new ApiError(404, 'Game not found');
+    if (!['lobby', 'onboarding'].includes(game.state.phase)) throw new ApiError(409, 'The game has already started');
+    if (!game.players[playerId]) return;
+    const { [playerId]: _removed, ...rest } = game.players;
+    void _removed;
+    await savePlayers(c, gameId, rest);
+  });
 }
 
 // ─── Dispatch table ───────────────────────────────────────────────────────────
@@ -613,14 +685,20 @@ const commands: Record<string, { access: Access; run: (a: Args) => Promise<unkno
   deleteAllGames:           { access: 'admin',     run: deleteAllGames },
   updateSessionSettings:    { access: 'admin',     run: updateSessionSettings },
   updateAdminPassword:      { access: 'admin',     run: updateAdminPassword },
+  adminStatus:              { access: 'admin',     run: adminStatus },
+  removePlayer:             { access: 'admin',     run: removePlayer },
 };
 
-export async function dispatch(cmd: string, args: Args, adminPw: string | null): Promise<unknown> {
+export async function dispatch(cmd: string, args: Args, adminPw: string | null, clientKey = 'unknown'): Promise<unknown> {
   const def = Object.hasOwn(commands, cmd) ? commands[cmd] : undefined;
   if (!def) throw new ApiError(404, `Unknown command: ${cmd}`);
 
-  if (def.access === 'admin' && !(await isAdminPassword(adminPw))) {
-    throw new ApiError(401, 'Incorrect admin password');
+  if (def.access === 'admin') {
+    if (throttled(clientKey)) throw new ApiError(429, 'Too many failed attempts. Wait a minute and try again.');
+    if (!(await isAdminPassword(adminPw))) {
+      recordFailure(clientKey);
+      throw new ApiError(401, 'Incorrect admin password');
+    }
   }
   return def.run(args);
 }

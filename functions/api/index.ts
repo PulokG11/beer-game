@@ -35,7 +35,8 @@ async function rpc(req: Request): Promise<Response> {
   const args = body.args && typeof body.args === 'object' ? (body.args as Record<string, unknown>) : {};
 
   try {
-    const data = await dispatch(body.cmd, args, req.headers.get('x-admin-password'));
+    const client = req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || 'unknown';
+    const data = await dispatch(body.cmd, args, req.headers.get('x-admin-password'), client);
     ensureTicker(); // a command may just have made a game live
     return json(req, { ok: true, data: data ?? null });
   } catch (e) {
