@@ -4,6 +4,8 @@ A multiplayer Beer Distribution Game for classrooms, workshops and quick games w
 
 ## Play it: https://pulokg11.github.io/beer-game/
 
+**Facilitator Portal: https://pulokg11.github.io/beer-game/admin/** (for running Champions Mode sessions; see [Facilitator Portal](#facilitator-portal))
+
 **Stack:** Next.js 15 (static export) · TypeScript · Tailwind CSS · [Neon](https://neon.com) (Postgres 18 + Realtime + a Neon Function as the API) · GitHub Pages + GitHub Actions
 
 See `CHANGELOG.md` for what changed.
